@@ -19,7 +19,11 @@ This directory packages Agent Sandbox for **OLM** (OperatorHub, OpenShift, and o
 
 For controller development (local kind cluster, image build), see [docs/development.md](../docs/development.md).
 
-**Router ServiceAccount.** The bundle's `sandbox-router` Pod turns off ServiceAccount token automount and projects its own one-hour token, but OLM creates the `sandbox-router` ServiceAccount from the CSV permissions, so the account itself keeps the default automount. Anyone who can create Pods in the operator namespace can run them as `sandbox-router` and use its cluster-wide Pod read grant, so restrict Pod creation in that namespace.
+### Sandbox router in v1.0.1
+
+The v1.0.1 bundle does not install the sandbox router. The previous bundle accepted proxy requests without checking access to the target sandbox. Sandbox creation and lifecycle management still work, but clients that connect through the router need a different connection method.
+
+After upgrading from v1.0.0, check the operator namespace for the old `sandbox-router` Deployment and `sandbox-router-svc` Service. Remove any leftover instances from the previous bundle before treating the upgrade as complete. Restore the router to the bundle only after upstream merges a fix that checks access to the target sandbox.
 
 ### Upgrading from v0.5.x to v1.0.0+
 
@@ -74,7 +78,7 @@ Contributors should **not** hand-edit the synced paths below. Change the upstrea
 - `k8s/extensions.yaml` → `config/rbac/extensions_role_binding.yaml`
 - `k8s/hardening/networkpolicy.yaml` → `config/network-policy/networkpolicy.yaml`
 - `k8s/controller.yaml` and `k8s/extensions.controller.yaml` → `config/rbac/support.yaml` and `config/manager/manager.yaml` via [`hack/sync-k8s-manifests`](hack/sync-k8s-manifests/) (Namespace, ServiceAccount, bindings, Service, extensions Deployment; image placeholder rewritten for the operator image)
-- `sandbox-router/deploy/*.yaml` → `config/sandbox-router/` (copied, then `hack/sync-k8s-manifests -router-dir` rewrites `metadata.namespace` and `subjects[].namespace` to `agent-sandbox-system` and regenerates `kustomization.yaml` as a resource list). The router image is remapped in `config/default/kustomization.yaml`, so `make bundle` can `kustomize edit set image` without breaking `verify-olm`. **Note:** `rbac-tokenreview.yaml` is copied for reference but excluded from the generated `kustomization.yaml` resources — it grants `system:auth-delegator` which is only needed when `--authz-mode=tokenreview` is enabled (the default is `allow-all`). `networkpolicy.yaml` is included and provides a working default: ingress is open on the proxy port (`--authz-mode` defaults to `allow-all`; set `tokenreview` or tighten `from:`), egress allows pods labeled `agents.x-k8s.io/sandbox-name-hash` on any port (caller-specified via `X-Sandbox-Port`) and the API server (needed because the OLM deployment ships `--cache-enabled=true`). See the comments in the file for tightening guidance.
+- `sandbox-router/deploy/*.yaml` → `config/sandbox-router/` (synced for reference only; the default OLM configuration does not include these manifests)
 
 Run from `olm/`:
 

@@ -21,6 +21,26 @@ import (
 	"testing"
 )
 
+func TestBundleDoesNotInstallRouter(t *testing.T) {
+	manifestDir := filepath.Join("..", "..", "bundle", "manifests")
+	entries, err := os.ReadDir(manifestDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(manifestDir, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "sandbox-router") {
+			t.Errorf("%s includes the sandbox router", entry.Name())
+		}
+	}
+}
+
 func TestWriteResourcesKustomization(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "kustomization.yaml")
