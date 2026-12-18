@@ -27,8 +27,10 @@ import (
 
 	configv1 "github.com/openshift/api/config/v1"
 	admissionregv1 "k8s.io/api/admissionregistration/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -396,7 +398,7 @@ func TestVAPBootstrapsWithEmptyAPI(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("set KUBEBUILDER_ASSETS to run the local API server")
 	}
-	env := &envtest.Environment{}
+	env := &envtest.Environment{CRDDirectoryPaths: []string{"../k8s/crds/agents.x-k8s.io_sandboxes.yaml"}, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)
@@ -408,6 +410,9 @@ func TestVAPBootstrapsWithEmptyAPI(t *testing.T) {
 	})
 	scheme := runtime.NewScheme()
 	if err := admissionregv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := rbacv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
@@ -456,7 +461,51 @@ func TestVAPBootstrapsWithEmptyAPI(t *testing.T) {
 	if !waitForPolicy(10 * time.Second) {
 		t.Fatal("policy was not created on an empty API server")
 	}
-	if err := cl.Get(ctx, key, &admissionregv1.ValidatingAdmissionPolicyBinding{}); err != nil {
-		t.Fatalf("binding was not created: %v", err)
+	const namespace, user = "default", "sandbox-editor"
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: namespace},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"agents.x-k8s.io"}, Resources: []string{"sandboxes"}, Verbs: []string{"create"}}},
 	}
+	if err := cl.Create(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	roleBinding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: namespace},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name},
+		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: user}},
+	}
+	if err := cl.Create(ctx, roleBinding); err != nil {
+		t.Fatal(err)
+	}
+	editor, err := env.AddUser(envtest.User{Name: user}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editorClient, err := client.New(editor.Config(), client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sandbox := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "agents.x-k8s.io/v1beta1",
+		"kind":       "Sandbox",
+		"metadata":   map[string]any{"name": "admission-smoke", "namespace": namespace},
+		"spec": map[string]any{"podTemplate": map[string]any{"spec": map[string]any{
+			"containers": []any{map[string]any{"name": "smoke", "image": "example.invalid/smoke"}},
+		}}},
+	}}
+	if err := cl.Create(ctx, sandbox.DeepCopy(), client.DryRunAll); err != nil {
+		t.Fatalf("cluster admin dry run was denied: %v", err)
+	}
+
+	// Admission and authorization caches can see the bindings after the API writes return.
+	until := time.Now().Add(10 * time.Second)
+	var createErr error
+	for time.Now().Before(until) {
+		createErr = editorClient.Create(ctx, sandbox.DeepCopy(), client.DryRunAll)
+		if apierrors.IsForbidden(createErr) && strings.Contains(createErr.Error(), sandboxVAPName) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("expected the admission policy to deny the namespace editor, got %v", createErr)
 }
