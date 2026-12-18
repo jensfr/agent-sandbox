@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 
+	configv1 "github.com/openshift/api/config/v1"
 	admissionregv1 "k8s.io/api/admissionregistration/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -27,13 +28,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	k8sversion "k8s.io/apimachinery/pkg/util/version"
-	configv1 "github.com/openshift/api/config/v1"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
 const (
@@ -203,6 +205,14 @@ func (r *VAPReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Res
 // the managed admission policy objects so that external changes (drift) trigger
 // a reconcile that restores the desired state.
 func (r *VAPReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	_, err := mgr.GetRESTMapper().RESTMapping(admissionregv1.SchemeGroupVersion.WithKind("ValidatingAdmissionPolicy").GroupKind(), admissionregv1.SchemeGroupVersion.Version)
+	if meta.IsNoMatchError(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("discovering the Sandbox admission policy API: %w", err)
+	}
+
 	// Map any change to the managed VAP objects to a fixed reconcile key so
 	// ensureSandboxVAP re-converges the desired state.
 	mapToFixed := handler.EnqueueRequestsFromMapFunc(
@@ -216,6 +226,11 @@ func (r *VAPReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("vap").
+		WatchesRawSource(source.Func(func(_ context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+			// A fresh cluster has no policy objects to trigger the first reconcile.
+			queue.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: sandboxVAPName}})
+			return nil
+		})).
 		Watches(&admissionregv1.ValidatingAdmissionPolicy{}, mapToFixed).
 		Watches(&admissionregv1.ValidatingAdmissionPolicyBinding{}, mapToFixed).
 		Complete(r)

@@ -76,8 +76,8 @@ metadata:
       ]
     capabilities: Basic Install
     categories: AI/Machine Learning
-    containerImage: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.0
-    createdAt: "2026-12-18T21:56:50Z"
+    containerImage: registry.redhat.io/agent-sandbox/agent-sandbox-rhel9-operator:v1.0.1
+    createdAt: "2026-12-18T23:42:15Z"
     features.operators.openshift.io/disconnected: "true"
     features.operators.openshift.io/fips-compliant: "false"
     features.operators.openshift.io/proxy-aware: "false"
@@ -95,7 +95,7 @@ metadata:
   labels:
     operatorframework.io/arch.amd64: supported
     operatorframework.io/os.linux: supported
-  name: agent-sandbox-operator.v1.0.0
+  name: agent-sandbox-operator.v1.0.1
   namespace: placeholder
 spec:
   apiservicedefinitions: {}
@@ -187,6 +187,26 @@ spec:
           - create
           - patch
         - apiGroups:
+          - admissionregistration.k8s.io
+          resources:
+          - validatingadmissionpolicies
+          - validatingadmissionpolicybindings
+          verbs:
+          - create
+          - list
+          - watch
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - osc-sandbox-require-controller-identity
+          resources:
+          - validatingadmissionpolicies
+          - validatingadmissionpolicybindings
+          verbs:
+          - delete
+          - get
+          - update
+        - apiGroups:
           - agents.x-k8s.io
           resources:
           - sandboxes
@@ -207,6 +227,14 @@ spec:
           - get
           - patch
           - update
+        - apiGroups:
+          - config.openshift.io
+          resources:
+          - clusterversions
+          verbs:
+          - get
+          - list
+          - watch
         - apiGroups:
           - coordination.k8s.io
           resources:
@@ -330,7 +358,7 @@ spec:
                 - --metrics-secure-serving
                 - --metrics-bind-address=:8443
                 - --metrics-cert-dir=/etc/metrics-certs
-                image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.0
+                image: registry.redhat.io/agent-sandbox/agent-sandbox-rhel9-operator:v1.0.1
                 name: agent-sandbox-controller
                 ports:
                 - containerPort: 8443
@@ -380,4 +408,4 @@ spec:
   provider:
     name: Red Hat
     url: https://github.com/openshift/kubernetes-sigs-agent-sandbox/
-  version: 1.0.0
+  version: 1.0.1

@@ -17,8 +17,13 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"os"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"strings"
 	"testing"
+	"time"
 
 	configv1 "github.com/openshift/api/config/v1"
 	admissionregv1 "k8s.io/api/admissionregistration/v1"
@@ -71,7 +76,7 @@ func TestIsVAPSupported(t *testing.T) {
 		{"5.0", true},     // no upper bound
 		{"5.1", true},     // upgraded clusters keep role aggregation
 		{"5.2", true},
-		{"", false},       // undetected version fails closed
+		{"", false}, // undetected version fails closed
 		{"garbage", false},
 	}
 	for _, tc := range tests {
@@ -384,5 +389,74 @@ func TestCleanupSandboxVAPOnShutdown(t *testing.T) {
 	err = cl.Get(ctx, types.NamespacedName{Name: sandboxVAPName}, &admissionregv1.ValidatingAdmissionPolicyBinding{})
 	if !apierrors.IsNotFound(err) {
 		t.Errorf("expected the binding to be removed, got err=%v", err)
+	}
+}
+
+func TestVAPBootstrapsWithEmptyAPI(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("set KUBEBUILDER_ASSETS to run the local API server")
+	}
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	scheme := runtime.NewScheme()
+	if err := admissionregv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Start at the supported-version state to isolate watch and startup behavior.
+	r := &VAPReconciler{Client: mgr.GetClient(), Scheme: scheme, VAPSupport: VAPSupportYes}
+	if err := r.SetupWithManager(mgr); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	stopped := make(chan error, 1)
+	go func() { stopped <- mgr.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Error(err)
+		}
+	})
+	if !mgr.GetCache().WaitForCacheSync(ctx) {
+		t.Fatal("manager cache did not start")
+	}
+	cl, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKey{Name: sandboxVAPName}
+	waitForPolicy := func(timeout time.Duration) bool {
+		until := time.Now().Add(timeout)
+		for time.Now().Before(until) {
+			err := cl.Get(ctx, key, &admissionregv1.ValidatingAdmissionPolicy{})
+			if err == nil {
+				err = cl.Get(ctx, key, &admissionregv1.ValidatingAdmissionPolicyBinding{})
+				if err == nil {
+					return true
+				}
+			}
+			if !apierrors.IsNotFound(err) {
+				t.Fatal(err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		return false
+	}
+	if !waitForPolicy(10 * time.Second) {
+		t.Fatal("policy was not created on an empty API server")
+	}
+	if err := cl.Get(ctx, key, &admissionregv1.ValidatingAdmissionPolicyBinding{}); err != nil {
+		t.Fatalf("binding was not created: %v", err)
 	}
 }
